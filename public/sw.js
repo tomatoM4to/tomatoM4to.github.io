@@ -11,10 +11,14 @@
  */
 
 /** @type {string} 캐시 스토리지 이름 - 이전 캐시를 삭제하려면 버전을 올리세요. */
-const CACHE_NAME = 'tomato-etag-cache-v3';
+const CACHE_NAME_PREFIX = 'tomato-etag-cache-';
+const CACHE_NAME = `${CACHE_NAME_PREFIX}v3`;
 
 /** @type {string} 캐시 내에 ETag 맵을 저장하기 위해 사용하는 내부 키 */
 const ETAG_MAP_CACHE_KEY = '/__etag_map__';
+const ETAG_MAP_CACHE_PREFIX = `${ETAG_MAP_CACHE_KEY}/`;
+const CACHE_BYPASS_PARAM = '__sw_bypass';
+const MAP_PROTOCOL_VERSION = 1;
 
 /**
  * 서비스 워커 설치(Install) 이벤트
@@ -34,13 +38,13 @@ self.addEventListener('activate', (event) => {
     caches.keys().then((cacheNames) => {
       return Promise.all(
         cacheNames.map((cacheName) => {
-          if (cacheName !== CACHE_NAME) {
+          if (cacheName.startsWith(CACHE_NAME_PREFIX) && cacheName !== CACHE_NAME) {
             console.log('[SW] Deleting old cache:', cacheName);
             return caches.delete(cacheName);
           }
         })
       );
-    }).then(() => self.clients.claim())
+    }).then(() => self.clients.claim()).then(() => cleanupEtagMaps())
   );
 });
 
@@ -50,27 +54,68 @@ self.addEventListener('activate', (event) => {
  * 이 맵은 네트워크 요청 없이 캐시된 응답의 유효성을 검증하는 데 사용됩니다.
  */
 self.addEventListener('message', (event) => {
-  if (event.data && event.data.type === 'UPDATE_ETAG_MAP') {
-    const etagMap = event.data.payload || {};
-    event.waitUntil(
-      caches.open(CACHE_NAME).then((cache) => {
-        return cache.put(
-          new Request(ETAG_MAP_CACHE_KEY),
-          new Response(JSON.stringify(etagMap))
-        );
-      })
-    );
+  if (event.data?.type !== 'UPDATE_ETAG_MAP') {
+    return;
   }
+
+  const port = event.ports[0];
+  const clientId = event.source?.id;
+  const etagMap = event.data.payload;
+  if (!clientId || !etagMap || typeof etagMap !== 'object' || Array.isArray(etagMap)
+      || !Object.values(etagMap).every(version => typeof version === 'string')) {
+    port?.postMessage({ type: 'ETAG_MAP_ERROR' });
+    port?.close();
+    return;
+  }
+
+  event.waitUntil((async () => {
+    try {
+      const cache = await caches.open(CACHE_NAME);
+      await cache.put(`${ETAG_MAP_CACHE_PREFIX}${clientId}`, new Response(JSON.stringify(etagMap)));
+      // 메시지 수신이 아니라 저장 완료를 확인한 뒤 클라이언트의 hydration을 허용한다.
+      port?.postMessage({ type: 'ETAG_MAP_READY', protocolVersion: MAP_PROTOCOL_VERSION });
+    } catch (error) {
+      console.error('Failed to save ETag map', error);
+      port?.postMessage({ type: 'ETAG_MAP_ERROR' });
+    } finally {
+      port?.close();
+    }
+  })());
+  event.waitUntil(cleanupEtagMaps());
 });
+
+async function cleanupEtagMaps() {
+  try {
+    const cache = await caches.open(CACHE_NAME);
+    const requests = await cache.keys();
+    await Promise.all(requests.map(async request => {
+      const pathname = new URL(request.url).pathname;
+      if (pathname === ETAG_MAP_CACHE_KEY) {
+        await cache.delete(request);
+        return;
+      }
+      if (!pathname.startsWith(ETAG_MAP_CACHE_PREFIX)) return;
+
+      const clientId = pathname.slice(ETAG_MAP_CACHE_PREFIX.length);
+      if (!await self.clients.get(clientId)) {
+        await cache.delete(request);
+      }
+    }));
+  } catch (error) {
+    console.error('Failed to clean ETag maps', error);
+  }
+}
 
 /**
  * 캐시에서 저장된 ETag 맵을 가져옵니다.
  * @returns {Promise<Object>} 경로명(Pathname)과 ETag 문자열이 매핑된 객체
  */
-async function getEtagMap() {
+async function getEtagMap(clientId) {
+  if (!clientId) return {};
+
   try {
     const cache = await caches.open(CACHE_NAME);
-    const response = await cache.match(ETAG_MAP_CACHE_KEY);
+    const response = await cache.match(`${ETAG_MAP_CACHE_PREFIX}${clientId}`);
     if (response) {
       return await response.json();
     }
@@ -85,15 +130,32 @@ async function getEtagMap() {
  * "HTML은 네트워크 우선", "에셋은 ETag 검증 기반 캐시" 전략을 수행합니다.
  */
 self.addEventListener('fetch', (event) => {
-  if (event.request.method !== 'GET') return;
+  if (event.request.method !== 'GET') {
+    return;
+  }
 
   const url = new URL(event.request.url);
 
   // CORS 이슈 및 불필요한 추적 방지를 위해 동일 출처(Same-origin) 요청만 처리
-  if (url.origin !== location.origin) return;
+  if (url.origin !== location.origin) {
+    return;
+  }
+
+  // 초기 맵 동기화 실패 시 이전 맵으로 캐시를 판정하지 않는 API 전용 경로다.
+  if (url.pathname.startsWith('/api/') && url.searchParams.has(CACHE_BYPASS_PARAM)) {
+    url.searchParams.delete(CACHE_BYPASS_PARAM);
+    event.respondWith(fetch(new Request(url, event.request), { cache: 'no-cache' }));
+    return;
+  }
 
   event.respondWith(
     (async () => {
+      let cache;
+      try {
+        cache = await caches.open(CACHE_NAME);
+      } catch {
+        return fetch(event.request, { cache: 'no-cache' });
+      }
       /**
        * 1. 내비게이션 및 HTML 전략: 네트워크 우선 (Network-First)
        * 최신 ETag 맵과 메타 태그를 가져오기 위해 항상 네트워크에서 HTML을 먼저 가져옵니다.
@@ -101,12 +163,12 @@ self.addEventListener('fetch', (event) => {
        */
       if (event.request.mode === 'navigate' || url.pathname.endsWith('.html') || url.pathname === '/' || url.pathname.startsWith('/posts/')) {
         try {
-          const networkResponse = await fetch(event.request);
-          const cache = await caches.open(CACHE_NAME);
-          event.waitUntil(cache.put(event.request, networkResponse.clone()));
+          const networkResponse = await fetch(event.request, { cache: 'no-cache' });
+          if (networkResponse.ok) {
+            event.waitUntil(cache.put(event.request, networkResponse.clone()));
+          }
           return networkResponse;
         } catch (err) {
-          const cache = await caches.open(CACHE_NAME);
           const cached = await cache.match(event.request);
           if (cached) return cached;
           throw err;
@@ -117,10 +179,14 @@ self.addEventListener('fetch', (event) => {
        * 2. 에셋 및 API 전략: ETag 매핑 (0-RTT 검증)
        * 미리 계산된 ETag 맵을 사용하여 캐시된 버전이 여전히 유효한지 확인합니다.
        */
-      const cache = await caches.open(CACHE_NAME);
-      const cachedResponse = await cache.match(event.request);
+      let cachedResponse;
+      try {
+        cachedResponse = await cache.match(event.request);
+      } catch {
+        return fetch(event.request, { cache: 'no-cache' });
+      }
 
-      let etagMap = await getEtagMap();
+      const etagMap = await getEtagMap(event.clientId);
       let pathname = url.pathname;
 
       /**
@@ -156,7 +222,11 @@ self.addEventListener('fetch', (event) => {
        * 새로운 응답을 네트워크에서 가져와 현재 ETag와 함께 캐시에 저장합니다.
        */
       try {
-        const networkResponse = await fetch(event.request);
+        // 새 맵의 버전에 이전 HTTP 캐시 본문을 연결하지 않도록 재검증한다.
+        const networkResponse = await fetch(event.request, { cache: 'no-cache' });
+        if (!networkResponse.ok) {
+          return networkResponse;
+        }
         const responseToCache = networkResponse.clone();
 
         const statusHeader = cachedResponse ? 'MISS-ETAG-MISMATCH' : 'MISS-NOT-IN-CACHE';

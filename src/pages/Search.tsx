@@ -1,9 +1,7 @@
 import { useHead } from "@src/hooks/useHead";
-import { SITE_NAME, makeURL, POSTS_PER_PAGE } from "@shared/common";
+import { SITE_NAME, makeURL, POSTS_PER_PAGE, type Item as ItemType, type ContentList } from "@shared/common";
 import { useEffect, useMemo, useState } from "react";
 import {
-  type ItemType,
-  type ContentList,
   Item,
   ItemList
 } from "@src/components/Item";
@@ -14,6 +12,7 @@ import { Search as SearchIcon, Loader2 } from "lucide-react";
 
 const CONCURRENT_FETCH_COUNT = 2;
 const SEARCH_DEBOUNCE_DELAY_MS = 500;
+const SEARCH_REQUEST_TIMEOUT_MS = 10_000;
 
 
 export default function Search() {
@@ -21,7 +20,8 @@ export default function Search() {
   const [searchQuery, setSearchQuery] = useState<string>("");
   const [debouncedSearchQuery, setDebouncedSearchQuery] = useState<string>("");
   const [loadProgress, setLoadProgress] = useState<number>(0);
-  const [isLoading, setIsLoading] = useState<boolean>(true);
+  const [loadStatus, setLoadStatus] = useState<'loading' | 'ready' | 'error'>('loading');
+  const isLoading = loadStatus === 'loading';
 
   useHead({
     title: `${SITE_NAME} - search`,
@@ -29,51 +29,71 @@ export default function Search() {
   }, []);
 
   useEffect(() => {
-    (async function getData() {
+    const controller = new AbortController();
+    const { signal } = controller;
+    const timeouts = new Set<number>();
+    async function fetchPage(page: number): Promise<ContentList> {
+      const timeout = window.setTimeout(() => {
+        if (signal.aborted) return;
+        setLoadStatus('error');
+        controller.abort();
+      }, SEARCH_REQUEST_TIMEOUT_MS);
+      timeouts.add(timeout);
       try {
-        setIsLoading(true);
-        setLoadProgress(0);
-
-        // 첫 번째 페이지 fetch로 전체 개수 파악
-        const response = await fetch(`/api/recent/1.json`);
+        const response = await fetch(`/api/recent/${page}.json`, { signal });
         if (!response.ok) {
           throw new Error(`HTTP error! status: ${response.status}`);
         }
-        const result: ContentList = await response.json();
-        const totalPages = Math.ceil(result.len / POSTS_PER_PAGE);
-        let allPosts = [...result.data];
+        return await response.json();
+      } finally {
+        window.clearTimeout(timeout);
+        timeouts.delete(timeout);
+      }
+    }
+
+    (async function getData() {
+      try {
+        setLoadStatus('loading');
+        setSearchList([]);
+        setLoadProgress(0);
+
+        const result = await fetchPage(1);
+        if (signal.aborted) return;
+        const totalPages = Math.max(1, Math.ceil(result.len / POSTS_PER_PAGE));
+        const allPosts = [...result.data];
         let loadedCount = 1;
         setLoadProgress((loadedCount / totalPages) * 100);
 
-        // 남은 페이지를 CONCURRENT_FETCH_COUNT개씩 병렬로 fetch
         for (let i = 2; i <= totalPages; i += CONCURRENT_FETCH_COUNT) {
-          const batch: Promise<Response>[] = [];
+          const batch: Promise<ContentList>[] = [];
           for (let j = i; j < i + CONCURRENT_FETCH_COUNT && j <= totalPages; j++) {
-            batch.push(fetch(`/api/recent/${j}.json`));
+            batch.push(fetchPage(j));
           }
 
-          const results = await Promise.allSettled(batch);
-
-          for (const res of results) {
-            if (res.status === 'fulfilled' && res.value.ok) {
-              const data: ContentList = await res.value.json();
-              allPosts = [...allPosts, ...data.data];
-            }
-            loadedCount++;
+          const results = await Promise.all(batch);
+          if (signal.aborted) return;
+          for (const result of results) {
+            allPosts.push(...result.data);
           }
 
-          setSearchList([...allPosts]);
+          loadedCount += results.length;
           setLoadProgress((loadedCount / totalPages) * 100);
         }
 
         setSearchList(allPosts);
-        setIsLoading(false);
+        setLoadStatus('ready');
       }
       catch (err) {
+        if (signal.aborted) return;
+        controller.abort();
         console.error(err);
-        setIsLoading(false);
+        setLoadStatus('error');
       }
     })();
+    return () => {
+      controller.abort();
+      for (const timeout of timeouts) window.clearTimeout(timeout);
+    };
   }, []);
 
   useEffect(() => {
@@ -97,7 +117,7 @@ export default function Search() {
   }, [debouncedSearchQuery, searchList]);
 
   const isSearching =
-    !isLoading &&
+    loadStatus === 'ready' &&
     searchQuery.trim() !== "" &&
     searchQuery !== debouncedSearchQuery;
 
@@ -113,7 +133,7 @@ export default function Search() {
           autoFocus
           value={searchQuery}
           onChange={(e) => setSearchQuery(e.target.value)}
-          disabled={isLoading}
+          disabled={loadStatus !== 'ready'}
           className="pl-10 h-11"
         />
       </div>
@@ -133,7 +153,15 @@ export default function Search() {
         </div>
       )}
 
-      {!isLoading && (
+      {loadStatus === 'error' && (
+        <Card role="alert" className="border-destructive">
+          <CardContent className="py-6 text-destructive">
+            검색 자료를 불러오지 못했습니다. 새로고침 후 다시 시도해주세요.
+          </CardContent>
+        </Card>
+      )}
+
+      {loadStatus === 'ready' && (
         <div className="max-h-[60vh] overflow-y-auto rounded-lg border border-border">
           {searchQuery.trim() === "" ? (
             <SearchResultSupport support="검색어를 입력해주세요." />

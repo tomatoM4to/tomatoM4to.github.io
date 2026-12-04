@@ -1,33 +1,29 @@
 import { useNetworkMount } from "@src/hooks/useMount";
 import { useEffect, useState, lazy, Suspense } from "react";
-import { useParams } from "react-router";
-import { type GrayMatterFile } from "gray-matter";
+import { useLocation } from "react-router";
 import { updateHead } from "@src/hooks/useHead";
-import { makeURL } from "@shared/common";
-import { Badge } from "@src/ui/badge";
+import { encodePostId, makeURL, type PostData, type PostMetadata } from "@shared/common";
+import { Button } from "@src/ui/button";
+import { Card, CardContent } from "@src/ui/card";
 import { Calendar } from "lucide-react";
 import PostSkeleton from "@src/components/PostSkeleton";
 
 const LazyMarkdown = lazy(() => import("@src/components/LazyMarkdown"));
 const LazyGiscus = lazy(() => import("@src/components/LazyGiscus"));
+const POST_REQUEST_TIMEOUT_MS = 10_000;
 
-type PostMeta = {
-  title: string;
-  date: string;
-  description: string;
-  keywords: string;
-}
-
-export default function Post({ initialData }: { initialData: GrayMatterFile<string> | null }) {
-  const { post } = useParams();
+export default function Post({ initialData }: { initialData: PostData | null }) {
+  const post = decodeURIComponent(useLocation().pathname.slice('/posts/'.length));
   const { networkMountRef } = useNetworkMount();
+  const [error, setError] = useState<'request' | 'timeout' | null>(null);
+  const [retryCount, setRetryCount] = useState(0);
   const [content, setContent] = useState<string | null>(() => {
     if (!networkMountRef.current && initialData) {
       return initialData.content;
     }
     return null;
   });
-  const [meta, setMeta] = useState<PostMeta>(() => {
+  const [meta, setMeta] = useState<PostMetadata>(() => {
     if (!networkMountRef.current && initialData) {
       return {
         title: initialData.data?.title || '',
@@ -43,13 +39,23 @@ export default function Post({ initialData }: { initialData: GrayMatterFile<stri
     if (!networkMountRef.current) {
       return;
     }
+    const controller = new AbortController();
+    const { signal } = controller;
+    setContent(null);
+    setError(null);
+    const timeout = window.setTimeout(() => {
+      setError('timeout');
+      controller.abort();
+    }, POST_REQUEST_TIMEOUT_MS);
     async function getData() {
       try {
-        const response = await fetch(`/api/posts/${post}/index.json`);
+        const encodedPost = encodeURIComponent(`${post}`);
+        const response = await fetch(`/api/posts/${encodedPost}/index.json`, { signal });
         if (!response.ok) {
           throw new Error(`HTTP error! status: ${response.status}`);
         }
-        const result: GrayMatterFile<string> = await response.json();
+        const result: PostData = await response.json();
+        if (signal.aborted) return;
         setContent(result.content);
         setMeta({
           title: result.data?.title || '',
@@ -57,10 +63,9 @@ export default function Post({ initialData }: { initialData: GrayMatterFile<stri
           description: result.data?.description || '',
           keywords: result.data?.keywords || '',
         });
-        const encodedPost = encodeURIComponent(`${post}`);
         updateHead({
-          title: result.data.title,
-          url: makeURL(`posts/${encodedPost}`),
+          title: result.data.title || post,
+          url: makeURL(`posts/${encodePostId(post)}`),
           desc: result.data.description,
           keywords: result.data.keywords,
           type: 'article',
@@ -68,15 +73,37 @@ export default function Post({ initialData }: { initialData: GrayMatterFile<stri
         })
       }
       catch (err) {
+        if (signal.aborted) return;
         console.error(err);
+        setError('request');
+      }
+      finally {
+        window.clearTimeout(timeout);
       }
     }
     getData();
-  }, [post]);
+    return () => {
+      window.clearTimeout(timeout);
+      controller.abort();
+    };
+  }, [post, retryCount]);
 
   return (
     <div className="w-full max-w-[820px] mx-auto">
-      {content === null || meta.title === '' ? (
+      {error ? (
+        <Card role="alert" className="border-destructive">
+          <CardContent className="space-y-4">
+            <p className="text-destructive">
+              {error === 'timeout'
+                ? '글을 불러오는 시간이 초과되었습니다.'
+                : '글을 불러오지 못했습니다.'}
+            </p>
+            <Button variant="outline" onClick={() => setRetryCount(count => count + 1)}>
+              다시 시도
+            </Button>
+          </CardContent>
+        </Card>
+      ) : content === null ? (
         <PostSkeleton />
       ) : (
         <Suspense fallback={<PostSkeleton />}>
@@ -99,13 +126,12 @@ export default function Post({ initialData }: { initialData: GrayMatterFile<stri
               {meta.keywords && (
                 <div className="flex gap-2 flex-wrap">
                   {meta.keywords.split(',').map((tag) => (
-                    <Badge
+                    <span
                       key={tag.trim()}
-                      variant="secondary"
-                      className="inline-flex text-sm px-2.5 py-0.5 font-normal rounded-md transition-transform duration-200 hover:scale-105 cursor-default"
+                      className="text-sm font-normal text-muted-foreground whitespace-nowrap"
                     >
                       {tag.trim()}
-                    </Badge>
+                    </span>
                   ))}
                 </div>
               )}

@@ -5,46 +5,10 @@ import { PassThrough } from 'node:stream';
 
 import {
   SITE_NAME,
-  DEFAULT_DESC,
-  DEFAULT_KEYWORDS,
-  DEFAULT_IMAGE,
-  makeURL,
   type InitialData
 } from '@shared/common';
 import App from '@src/App';
-
-function generateMeta({
-  url,
-  title,
-  desc,
-  keywords,
-  image,
-  type = 'website',
-  date,
-} : {
-  url: string,
-  title?: string,
-  desc?: string,                // 검색 결과 제목 하단에 노출되는 1~2줄 요약
-  keywords?: string,            // 레거시 검색 엔진을 위한 태그(쉽표로 구분)
-  image?: string,               // SNS 공유 썸네일 이미지 (Open Graph Image)
-  type: 'website' | 'article',  // website: 메인 페이지, 목록, article: 블로그 포스트, 뉴스 기사 등 구체적인 콘텐츠
-  date?: string,                // ISO 8601 형식 권장
-}): string {
-  return (
-    `<title>${title ?? SITE_NAME}</title>
-    <meta name="description" content="${desc ?? DEFAULT_DESC}" />
-    <meta name="keywords" content="${keywords ?? DEFAULT_KEYWORDS}" />
-    <meta property="og:title" content="${title ?? SITE_NAME}" />
-    <meta property="og:description" content="${desc ?? DEFAULT_DESC}" />
-    <meta property="og:type" content="${type}" />
-    <meta property="og:url" content="${makeURL(url)}" />
-    <meta property="og:image" content="${image ? makeURL(image) : DEFAULT_IMAGE}" />
-    <meta name="twitter:card" content="summary_large_image" />${date ? `
-    <meta property="article:published_time" content="${date}" />` : ''}
-    <meta name="author" content="tomatoM4to" />
-    <link rel="canonical" href="${makeURL(url)}" />`
-  );
-}
+import { generateMeta } from '../server/meta.ts';
 
 export async function render({
   url,
@@ -53,42 +17,43 @@ export async function render({
   url: string,
   initialData: InitialData,
 }): Promise<{ body: string; head: string; }> {
+  const pathname = url.split('?', 1)[0];
   let head = '';
-  if (url === '') {
+  if (pathname === '') {
     // Home
     head = generateMeta({
-      url: url,
+      url: pathname,
       type: 'website'
     });
   }
-  if (url === 'tags') {
+  if (pathname === 'tags') {
     head = generateMeta({
-      url: url,
+      url: pathname,
       title: `${SITE_NAME} - tags`,
       type: 'website'
     });
   }
-  if (url === 'search') {
+  if (pathname === 'search') {
     // 검색 페이지는 noindex 처리 유지
     head = generateMeta({
-      url: url,
+      url: pathname,
       title: `${SITE_NAME} - search`,
       type: 'website',
     })
   }
-  if (url === 'license') {
+  if (pathname === 'license') {
     head = generateMeta({
-      url: url,
+      url: pathname,
       title: `${SITE_NAME} - license`,
       type: 'website',
     });
   }
-  if (url.includes('posts') && initialData.post?.data) {
+  if (pathname.startsWith('posts/') && initialData.post?.data) {
     // 개별 포스트 페이지
     const { title, description, image, keywords, date } = initialData.post.data;
     head = generateMeta({
-      url: url,
-      title: `${title}`,
+      url: pathname,
+      title: title || decodeURIComponent(pathname.slice('posts/'.length)),
       desc: description,
       keywords: keywords,
       date: date,

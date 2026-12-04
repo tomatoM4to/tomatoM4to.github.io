@@ -1,22 +1,8 @@
 import { Link } from "react-router";
+import { encodePostId, type Item as ItemType } from "@shared/common";
 import { ReactNode } from "react";
-import { Badge } from "@src/ui/badge";
 import { Calendar } from "lucide-react";
 import { Skeleton } from "@src/ui/skeleton";
-
-export type ItemType = {
-  id: string,
-  title: string,
-  description: string,
-  date: string,
-  image: string,
-  keywords: string,
-}
-
-export type ContentList = {
-  len: number,
-  data: ItemType[]
-}
 
 export function Item({post, loading}: {post?: ItemType, loading?: boolean}) {
   if (loading) {
@@ -47,10 +33,10 @@ export function Item({post, loading}: {post?: ItemType, loading?: boolean}) {
   if (!post) return null;
 
   return (
-    <Link to={`/posts/${post.id}`} className="block group">
+    <Link to={`/posts/${encodePostId(post.id)}`} className="block group">
       <div className="bg-transparent border-b border-border py-7 transition-all duration-300 hover:bg-muted/30 hover:px-4 hover:-mx-4 hover:rounded-lg hover:border-transparent">
         <h3 className="text-xl font-medium group-hover:text-primary transition-colors duration-300 leading-tight mb-2">
-          {post.id}
+          {post.title || post.id}
         </h3>
         <p className="text-muted-foreground text-base leading-relaxed mb-3 group-hover:text-foreground/80 transition-colors duration-300 line-clamp-1">
           {post.description}
@@ -62,9 +48,9 @@ export function Item({post, loading}: {post?: ItemType, loading?: boolean}) {
           </div>
           <div className="flex gap-2 flex-wrap">
             {post.keywords.split(',').map((tag) => (
-              <Badge key={tag.trim()} variant="secondary" className="text-sm px-2.5 py-0.5 font-normal rounded-md transition-transform duration-200 group-hover:scale-105">
+              <span key={tag.trim()} className="text-sm font-normal text-muted-foreground whitespace-nowrap">
                 {tag.trim()}
-              </Badge>
+              </span>
             ))}
           </div>
         </div>

@@ -1,8 +1,8 @@
 import fs from 'node:fs/promises';
+import { createServer as createHttpServer } from 'node:http';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
-import express from 'express';
-import type { GrayMatterFile } from 'gray-matter';
+import express, { type Response } from 'express';
 import { ViteDevServer } from 'vite';
 import {
   createInitialData,
@@ -10,47 +10,60 @@ import {
   createTemplate,
   createHTML,
   getSortedContentList,
-  Item,
-  ContentList,
-  type Render,
-  getTags,
-  getItemFromTag
+  getItemFromTag,
+  validateContentName
 } from '@server/utils.ts';
-import { POSTS_PER_PAGE } from '@shared/common.ts';
+import { POSTS_PER_PAGE, type Item, type ContentList } from '@shared/common.ts';
+import type { Render } from '@server/types.ts';
 
 const isProduction = process.env.NODE_ENV === 'production'
 const port = process.env.PORT || 5173
 const base = process.env.BASE || '/'
 
 const PROJECT_ROOT = process.cwd();
+const PAGE_ROUTES = new Set(['', 'tags', 'search', 'license']);
 
 let recentContentList: Item[] | null = null;
 
 const app = express();
+const httpServer = createHttpServer(app);
 
 // '/api/:postname.md' 로 하면 req.params 에 .md 가 포함되지 않음
 app.get('/api/posts/:postname/index.json', async (req, res) => {
   try {
     const { postname } = req.params;
-    const markdown: GrayMatterFile<string> = await getMarkdown(postname);
+    try {
+      validateContentName(postname, 'post ID', req.originalUrl);
+    } catch {
+      res.sendStatus(404);
+      return;
+    }
+    const markdown = await getMarkdown(postname);
     res.status(200).set({
       'Content-Type': 'application/json'
     }).send(JSON.stringify(markdown));
   }
-  catch (e: any) {
-    vite?.ssrFixStacktrace(e);
-    console.log(e.stack);
-    res.status(500).end(e.stack);
+  catch (error: unknown) {
+    respondError(error, res);
   }
 });
 
 app.get('/api/recent/:index.json', async (req, res) => {
   try {
+    const { index } = req.params;
+    const page = Number(index);
+    if (!Number.isSafeInteger(page) || page < 1 || String(page) !== index) {
+      res.sendStatus(404);
+      return;
+    }
     if (!recentContentList) {
       recentContentList = await getSortedContentList();
     }
-    const { index } = req.params;
-    const parsedIndex = (parseInt(index) - 1) * POSTS_PER_PAGE;
+    if (page > Math.max(1, Math.ceil(recentContentList.length / POSTS_PER_PAGE))) {
+      res.sendStatus(404);
+      return;
+    }
+    const parsedIndex = (page - 1) * POSTS_PER_PAGE;
 
     const posts = recentContentList.slice(parsedIndex, parsedIndex + POSTS_PER_PAGE);
     const contentList: ContentList = {
@@ -59,22 +72,8 @@ app.get('/api/recent/:index.json', async (req, res) => {
     }
     res.status(200).json(contentList);
   }
-  catch (e: any) {
-    vite?.ssrFixStacktrace(e);
-    console.log(e.stack);
-    res.status(500).end(e.stack);
-  }
-})
-
-app.get('/api/tags/all-tags.json', async (req, res) => {
-  try {
-    const allTags = await getTags();
-    res.status(200).json(allTags);
-  }
-  catch (e: any) {
-    vite?.ssrFixStacktrace(e);
-    console.log(e.stack);
-    res.status(500).end(e.stack);
+  catch (error: unknown) {
+    respondError(error, res);
   }
 })
 
@@ -85,27 +84,44 @@ app.get('/api/tags/:tag.json', async (req, res) => {
     }
     const { tag } = req.params;
     const tagContent = await getItemFromTag(recentContentList, tag);
+    if (tagContent.len === 0) {
+      res.sendStatus(404);
+      return;
+    }
     res.status(200).json(tagContent);
   }
-  catch (e: any) {
-    vite?.ssrFixStacktrace(e);
-    console.log(e.stack);
-    res.status(500).end(e.stack);
+  catch (error: unknown) {
+    respondError(error, res);
   }
 })
 
 
-app.get('/api', (req, res) => {
-  console.log('api call route');
-  res.status(200).json({ message: 'API root endpoint' });
-});
-
 // Add Vite or respective production middlewares
 let vite: ViteDevServer | undefined;
+
+function respondError(error: unknown, res: Response) {
+  if (error instanceof URIError) {
+    res.sendStatus(400);
+    return;
+  }
+  if (error instanceof Error && 'code' in error && error.code === 'ENOENT') {
+    res.sendStatus(404);
+    return;
+  }
+  const failure = error instanceof Error ? error : new Error(String(error));
+  vite?.ssrFixStacktrace(failure);
+  console.error(failure);
+  res.status(500).end(isProduction ? 'Internal Server Error' : failure.stack);
+}
+
 if (!isProduction) {
   const { createServer } = await import('vite')
   vite = await createServer({
-    server: { middlewareMode: true },
+    server: {
+      middlewareMode: true,
+      // Docker에서 공개한 HTTP 포트로 HMR WebSocket도 연결한다.
+      hmr: { server: httpServer },
+    },
     appType: 'custom',
     base,
   })
@@ -123,8 +139,25 @@ app.use('*all', async (req, res) => {
   try {
     // ex) '', 'tags', 'search', 'posts/postname'
     const url = req.originalUrl.replace(base, '')
+    const pathname = url.split('?', 1)[0]
+    const contentPath = decodeURIComponent(pathname);
+    if (!PAGE_ROUTES.has(contentPath)) {
+      if (!contentPath.startsWith('posts/')) {
+        res.sendStatus(404);
+        return;
+      }
+      try {
+        validateContentName(contentPath.slice('posts/'.length), 'post ID', req.originalUrl);
+      } catch {
+        res.sendStatus(404);
+        return;
+      }
+    }
 
-    const initialData = await createInitialData(decodeURIComponent(url));
+    const initialData = await createInitialData(contentPath);
+    if (contentPath === 'tags') {
+      initialData.selectedTag = new URLSearchParams(url.slice(pathname.length)).get('tag');
+    }
 
     let template: string;
     /** @type {import('../src/entry-server.tsx').render} */
@@ -132,7 +165,7 @@ app.use('*all', async (req, res) => {
     if (!isProduction && vite) {
       // Always read fresh template in development
       template = await fs.readFile(path.join(PROJECT_ROOT, "index.html"), 'utf-8')
-      template = await vite.transformIndexHtml(url, template)
+      template = await vite.transformIndexHtml(pathname, template)
       const entryUrl = path.join(PROJECT_ROOT, 'src', 'entry-server.tsx');
       render = (await vite.ssrLoadModule(entryUrl)).render
     }
@@ -153,13 +186,11 @@ app.use('*all', async (req, res) => {
 
     res.status(200).set({ 'Content-Type': 'text/html' }).send(html)
   }
-  catch (e: any) {
-    vite?.ssrFixStacktrace(e)
-    console.log(e.stack)
-    res.status(500).end(e.stack)
+  catch (error: unknown) {
+    respondError(error, res);
   }
 })
 
-app.listen(port, () => {
+httpServer.listen(port, () => {
   console.log(`Server started at http://localhost:${port}`)
 })
