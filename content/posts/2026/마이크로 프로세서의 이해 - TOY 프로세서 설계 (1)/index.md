@@ -1,7 +1,7 @@
 ---
-title: "마이크로 프로세서의 이해 - Assembler (2)"
-description: "보수, shift를 통한 곱셈과 나눗셈, 그리고 간접 어드레싱과 직접 어드레싱에 관한 차이점에 대한 예기"
-date: "2026-10-10"
+title: "마이크로 프로세서의 이해 - TOY 프로세서 설계 (1)"
+description: "TOY 프로세서 이해하기"
+date: "2026-12-07"
 keywords: "Assembler, KNU"
 ---
 
