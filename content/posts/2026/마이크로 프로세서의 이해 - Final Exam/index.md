@@ -304,8 +304,10 @@ flowchart LR
     class readData,writeData transfer
     class clearReady,setReady flag
 ```
+* 키보드 입력: R=1이 될 때까지 대기하고, 데이터를 읽은 후 R을 0으로 설정한다.
+* 화면 출력: R=0이 될 때까지 대기하고, 데이터를 기록한 후 R을 1로 설정한다.
 
-입력은 1 → 읽기 → 0, 출력은 0 → 쓰기 → 1
+> 입력은 1 → 읽기 → 0, 출력은 0 → 쓰기 → 1
 
 
 ### SWI 번호
