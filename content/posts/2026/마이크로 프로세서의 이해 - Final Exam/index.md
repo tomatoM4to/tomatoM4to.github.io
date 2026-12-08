@@ -30,10 +30,10 @@ IR[ALU]의 3비트 값
 | --- | --- | --- | --- |
 | Fetch | VPC | Memory | PC가 가리키는 주소에서 명령어를 읽어 IR에 저장하기 위해 |
 | Decode | 없음 | 없음 | PC를 증가시키고 OP를 통해 다음 실행 상태를 결정하기 위해 |
-| ADD | 없음 | ALU | ALU의 연산 결과를 목적지 레지스터에 저장하기 위해 |
-| LDR | ALU | Memory | ALU가 계산한 주소의 메모리 값을 읽어 목적지 레지스터에 저장하기 위해 |
-| STR | ALU | VDR | ALU가 계산한 주소에 DR이 지정한 레지스터의 값을 저장하기 위해 |
-| BR | 없음 | ALU | ALU가 계산한 분기 주소를 조건 만족 시 PC에 저장하기 위해 |
+| ADD | 없음 | ALU | ALU가 계산한 값 → DR |
+| LDR | ALU | Memory | ALU가 계산한 주소의 메모리 값 → DR |
+| STR | ALU | VDR | DR의 값 → ALU가 계산한 주소의 메모리 |
+| BR | 없음 | ALU | ALU가 계산한 주소 → PC (조건 만족 시) |
 
 > ALU 그룹 (000): `ADD`, `SUB`, `CMP`, `AND`, `OR`, `XOR`, `COPY`, Shift(`LSL`, `LSR`, `ASL`, `ASR`)
 
